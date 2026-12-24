@@ -7,6 +7,7 @@ requires-python = ">=3.10"
 authors = [
     {name = "Siddharth Ahuja"}
 ]
+maintainers = [{name = "Rzbck"}]
 license = {text = "MIT"}
 classifiers = [
     "Programming Language :: Python :: 3",
