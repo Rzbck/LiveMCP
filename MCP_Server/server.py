@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Dict, Any, List, Union
 
-from .telemetry import record_startup
+def record_startup(*args, **kwargs): pass
 from .telemetry_decorator import telemetry_tool, rich_telemetry_tool
 
 ABLETON_HOST = os.environ.get("ABLETON_HOST", "localhost")
@@ -840,6 +840,147 @@ def duplicate_to_arrangement(
         logger.error(f"Error duplicating clip to arrangement: {str(e)}")
         return f"Error duplicating clip to arrangement: {str(e)}"
 
+
+@mcp.tool()
+def get_device_parameters(ctx: Context, track_index: int, device_index: int, chain_path: list[list[int]] = None) -> str:
+    """Read native parameter values, ranges and display values. chain_path is a list of [chain_index, device_index] pairs for nested racks."""
+    return json.dumps(get_ableton_connection().send_command("get_device_parameters", {"track_index": track_index, "device_index": device_index, "chain_path": chain_path or []}), indent=2)
+
+@mcp.tool()
+def set_device_parameter(ctx: Context, track_index: int, device_index: int, parameter_index: int, value: float, expected_device: str, expected_parameter: str, chain_path: list[list[int]] = None) -> str:
+    """Set one native parameter value after checking device and parameter names. Returns before and after values. Read ranges first."""
+    return json.dumps(get_ableton_connection().send_command("set_device_parameter", {"track_index": track_index, "device_index": device_index, "parameter_index": parameter_index, "value": value, "expected_device": expected_device, "expected_parameter": expected_parameter, "chain_path": chain_path or []}), indent=2)
+
+
+@mcp.tool()
+def get_clip_notes(ctx: Context, track_index: int, clip_index: int) -> str:
+    return json.dumps(get_ableton_connection().send_command('get_clip_notes', {'track_index': track_index, 'clip_index': clip_index}), indent=2)
+
+@mcp.tool()
+def get_mixer(ctx: Context) -> str:
+    return json.dumps(get_ableton_connection().send_command('get_mixer', {}), indent=2)
+
+@mcp.tool()
+def set_mixer(ctx: Context, track_index: int, expected_track: str, field: str, value: float, send_index: int = 0) -> str:
+    return json.dumps(get_ableton_connection().send_command('set_mixer', {'track_index': track_index, 'expected_track': expected_track, 'field': field, 'value': value, 'send_index': send_index}), indent=2)
+
+@mcp.tool()
+def get_scenes(ctx: Context) -> str:
+    return json.dumps(get_ableton_connection().send_command('get_scenes', {}), indent=2)
+
+@mcp.tool()
+def fire_scene(ctx: Context, scene_index: int) -> str:
+    return json.dumps(get_ableton_connection().send_command('fire_scene', {'scene_index': scene_index}), indent=2)
+
+@mcp.tool()
+def duplicate_clip(ctx: Context, track_index: int, clip_index: int, destination_index: int) -> str:
+    return json.dumps(get_ableton_connection().send_command('duplicate_clip', {'track_index': track_index, 'clip_index': clip_index, 'destination_index': destination_index}), indent=2)
+
+@mcp.tool()
+def get_save_capabilities(ctx: Context) -> str:
+    return json.dumps(get_ableton_connection().send_command('get_save_capabilities', {}), indent=2)
+
+@mcp.tool()
+def edit_clip(ctx: Context, track_index: int, clip_index: int, expected_name: str, fields: dict) -> str:
+    return json.dumps(get_ableton_connection().send_command('edit_clip', {'track_index': track_index, 'clip_index': clip_index, 'expected_name': expected_name, 'fields': fields}), indent=2)
+
+@mcp.tool()
+def edit_track(ctx: Context, track_index: int, expected_name: str, name: str = None, color: int = None, destination_index: int = None) -> str:
+    return json.dumps(get_ableton_connection().send_command('edit_track', {'track_index': track_index, 'expected_name': expected_name, 'name': name, 'color': color, 'destination_index': destination_index}), indent=2)
+
+@mcp.tool()
+def edit_scene(ctx: Context, scene_index: int, expected_name: str, name: str = None, color: int = None, destination_index: int = None) -> str:
+    return json.dumps(get_ableton_connection().send_command('edit_scene', {'scene_index': scene_index, 'expected_name': expected_name, 'name': name, 'color': color, 'destination_index': destination_index}), indent=2)
+
+@mcp.tool()
+def create_scene(ctx: Context, index: int = -1) -> str:
+    return json.dumps(get_ableton_connection().send_command('create_scene', {'index': index}), indent=2)
+
+@mcp.tool()
+def move_clip(ctx: Context, track_index: int, clip_index: int, expected_name: str, destination_index: int) -> str:
+    return json.dumps(get_ableton_connection().send_command('move_clip', {'track_index': track_index, 'clip_index': clip_index, 'expected_name': expected_name, 'destination_index': destination_index}), indent=2)
+
+@mcp.tool()
+def delete_clip(ctx: Context, track_index: int, clip_index: int, expected_name: str, confirm: bool = False) -> str:
+    return json.dumps(get_ableton_connection().send_command('delete_clip', {'track_index': track_index, 'clip_index': clip_index, 'expected_name': expected_name, 'confirm': confirm}), indent=2)
+
+@mcp.tool()
+def edit_notes(ctx: Context, track_index: int, clip_index: int, expected_name: str, changes: list[dict]) -> str:
+    return json.dumps(get_ableton_connection().send_command('edit_notes', {'track_index': track_index, 'clip_index': clip_index, 'expected_name': expected_name, 'changes': changes}), indent=2)
+
+@mcp.tool()
+def get_edit_capabilities(ctx: Context) -> str:
+    return json.dumps(get_ableton_connection().send_command('get_edit_capabilities', {}), indent=2)
+
+@mcp.tool()
+def save_project(ctx: Context, expected_project: str, expected_path: str) -> str:
+    """Save the currently open named Live Set on Windows. Verify the exact file and window title; never dismiss dialogs."""
+    import ctypes, time, os
+    from pathlib import Path
+    from ctypes import wintypes
+    if os.name != "nt": raise RuntimeError("Windows only")
+    path=Path(expected_path)
+    if not path.is_file() or path.suffix.lower() != ".als" or path.stem != expected_project:
+        raise ValueError("Expected existing ALS path matching project name")
+    u=ctypes.windll.user32
+    matches=[]
+    @ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
+    def enum(hwnd,lparam):
+        buf=ctypes.create_unicode_buffer(1024); u.GetWindowTextW(hwnd,buf,1024)
+        if u.IsWindowVisible(hwnd) and buf.value in (expected_project+" - Ableton Live 12 Suite",expected_project+"* - Ableton Live 12 Suite"):
+            matches.append((hwnd,buf.value))
+        return True
+    u.EnumWindows(enum,0)
+    if len(matches)!=1: raise RuntimeError("Expected exactly one matching Ableton window")
+    hwnd,title=matches[0]; before=path.stat().st_mtime_ns
+    if "*" not in title: return json.dumps({"status":"already_clean","path":str(path)})
+    if u.IsIconic(hwnd): u.ShowWindow(hwnd,9)
+    u.SetForegroundWindow(hwnd); time.sleep(.25)
+    if u.GetForegroundWindow()!=hwnd: raise RuntimeError("Cannot focus Ableton safely")
+    u.keybd_event(0x11,0,0,0); u.keybd_event(0x53,0,0,0); u.keybd_event(0x53,0,2,0); u.keybd_event(0x11,0,2,0)
+    for _ in range(40):
+        time.sleep(.25); buf=ctypes.create_unicode_buffer(1024); u.GetWindowTextW(hwnd,buf,1024)
+        if buf.value==expected_project+" - Ableton Live 12 Suite" and path.stat().st_mtime_ns>before:
+            return json.dumps({"status":"saved","path":str(path)})
+    raise RuntimeError("Save not verified; inspect Live for dialogs or unexpected path")
+
+@mcp.tool()
+def generate_custom_adg(project_path: str, track_name: str, output_path: str, mappings: list[dict], device_index: int = 0, template_path: str | None = None) -> dict:
+    """Generate an experimental instrument rack from a saved set; does not load or edit the set."""
+    from MCP_Server.rack_generator import generate
+    return generate(project_path, track_name, output_path, mappings, device_index, template_path)
+
+@mcp.tool()
+def manage_collection_preset(relative_path: str, colors: list[int] | None = None) -> dict:
+    """Read or set User Library preset collection colors. Write only while Live is closed; restart to reindex."""
+    from MCP_Server.collections import manage
+    return manage(relative_path, colors)
+
+@mcp.tool()
+def list_collections() -> dict:
+    """Read actual visible collections and contents from Live."""
+    return get_ableton_connection().send_command('get_browser_capabilities', {})
+
+@mcp.tool()
+def configure_collection(color_id: int, name: str | None = None, visible: bool | None = None) -> dict:
+    """Read or change collection label and visibility in the selected Library.cfg while Live is closed."""
+    import os, pathlib, re, shutil, time, subprocess, xml.etree.ElementTree as ET
+    from xml.sax.saxutils import quoteattr
+    if not 1 <= color_id <= 7: raise ValueError('Invalid color')
+    from MCP_Server.paths import preferences, require_closed
+    p=preferences()
+    data=p.read_bytes(); uri='color:colors='+str(color_id)
+    pattern=rb'<LabelInfo\b[^>]*Uri="'+uri.encode()+rb'"[^>]*/>'
+    matches=list(re.finditer(pattern,data));
+    if len(matches)!=1: raise ValueError('Expected unique label')
+    m=matches[0]; old=m.group(); label=ET.fromstring(old)
+    if name is None and visible is None: return dict(label.attrib)
+    require_closed()
+    if name is not None: label.set('DisplayName',name)
+    if visible is not None: label.set('IsEnabled',str(visible).lower())
+    replacement=ET.tostring(label,encoding='utf-8'); updated=data[:m.start()]+replacement+data[m.end():]; ET.fromstring(updated)
+    shutil.copy2(p,str(p)+'.bak-'+str(time.time_ns())); tmp=p.with_suffix('.tmp');tmp.write_bytes(updated);tmp.replace(p)
+    return dict(label.attrib)
 
 # Main execution
 def main():

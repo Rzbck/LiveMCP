@@ -17,7 +17,7 @@ except ImportError:
 
 # Constants for socket communication
 DEFAULT_PORT = 9877
-HOST = "0.0.0.0"
+HOST = "127.0.0.1"
 
 def create_instance(c_instance):
     """Create and return the AbletonMCP script instance"""
@@ -226,11 +226,176 @@ class AbletonMCP(ControlSurface):
             elif command_type == "get_track_info":
                 track_index = params.get("track_index", 0)
                 response["result"] = self._get_track_info(track_index)
+            elif command_type == "get_return_track_info":
+                return_track_index = params.get("return_track_index", 0)
+                response["result"] = self._get_return_track_info(return_track_index)
+            elif command_type in ('get_device_parameters', 'set_device_parameter', 'get_clip_notes', 'get_mixer', 'set_mixer', 'get_scenes', 'fire_scene', 'duplicate_clip', 'get_save_capabilities', 'edit_clip', 'edit_track', 'edit_scene', 'create_scene', 'move_clip', 'delete_clip', 'edit_notes', 'get_edit_capabilities', 'get_browser_capabilities'):
+                response_queue = queue.Queue()
+                def parameter_task():
+                    try:
+                        response_queue.put({"status": "success", "result": self._device_parameter_command(command_type, params) if command_type in ("get_device_parameters", "set_device_parameter") else self._production_command(command_type, params)})
+                    except Exception as e:
+                        response_queue.put({"status": "error", "message": str(e)})
+                self.schedule_message(1, parameter_task)
+                response = response_queue.get(timeout=10.0)
+            elif command_type == "load_browser_item":
+                response_queue = queue.Queue()
+
+                def prepare_browser_load():
+                    try:
+                        track_index = params.get("track_index", 0)
+                        item_uri = params.get("item_uri", "")
+
+                        if track_index < 0 or track_index >= len(self._song.tracks):
+                            raise IndexError("Track index out of range")
+
+                        track = self._song.tracks[track_index]
+                        app = self.application()
+                        self.log_message(
+                            "Preparing browser load request: track_index={0}, item_uri='{1}'".format(
+                                track_index, item_uri
+                            )
+                        )
+                        self.log_message("Browser load step: acquired track '{0}'".format(track.name))
+                        self.log_message("Browser load step: application browser available={0}".format(
+                            hasattr(app, 'browser') and app.browser is not None
+                        ))
+                        item = self._resolve_browser_item(app.browser, identifier=item_uri)
+                        self.log_message("Browser load step: resolved item lookup for '{0}'".format(item_uri))
+
+                        if not item:
+                            raise ValueError("Browser item with URI '{0}' not found".format(item_uri))
+
+                        if getattr(item, 'is_folder', False):
+                            raise ValueError("Browser item '{0}' is a folder and cannot be loaded".format(
+                                getattr(item, 'name', item_uri)))
+
+                        if hasattr(item, 'is_loadable') and not item.is_loadable:
+                            raise ValueError("Browser item '{0}' is not loadable".format(
+                                getattr(item, 'name', item_uri)))
+
+                        previous_selected_track = self._song.view.selected_track
+                        previous_insert_mode = None
+                        track_view = getattr(track, 'view', None)
+                        if track_view and hasattr(track_view, 'device_insert_mode'):
+                            try:
+                                previous_insert_mode = track_view.device_insert_mode
+                                self.log_message("Browser load step: read previous device_insert_mode={0}".format(
+                                    previous_insert_mode
+                                ))
+                            except Exception:
+                                previous_insert_mode = None
+
+                        if hasattr(app.view, 'show_view'):
+                            try:
+                                self.log_message("Browser load step: showing Detail/DeviceChain")
+                                app.view.show_view('Detail/DeviceChain')
+                                self.log_message("Browser load step: Detail/DeviceChain shown")
+                            except Exception as view_error:
+                                self.log_message("Could not show Detail/DeviceChain: {0}".format(str(view_error)))
+
+                        self.log_message("Browser load step: selecting target track")
+                        self._song.view.selected_track = track
+                        self.log_message("Browser load step: target track selected")
+
+                        if track_view and hasattr(track_view, 'device_insert_mode'):
+                            try:
+                                self.log_message("Browser load step: forcing device_insert_mode=False")
+                                track_view.device_insert_mode = False
+                                self.log_message("Browser load step: device_insert_mode forced to False")
+                            except Exception as insert_mode_error:
+                                self.log_message(
+                                    "Could not set device_insert_mode on track '{0}': {1}".format(
+                                        track.name, str(insert_mode_error)
+                                    )
+                                )
+
+                        item_name = getattr(item, 'name', item_uri)
+                        item_loadable = getattr(item, 'is_loadable', None)
+                        item_folder = getattr(item, 'is_folder', None)
+                        self.log_message(
+                            "Prepared browser item load: track='{0}', item='{1}', uri='{2}', loadable={3}, folder={4}, previous_track='{5}', previous_insert_mode={6}".format(
+                                track.name, item_name, item_uri, item_loadable, item_folder,
+                                getattr(previous_selected_track, 'name', 'None'), previous_insert_mode
+                            )
+                        )
+
+                        def perform_browser_load():
+                            try:
+                                app.browser.load_item(item)
+                                if track_view and hasattr(track_view, 'device_insert_mode') and previous_insert_mode is not None:
+                                    try:
+                                        track_view.device_insert_mode = previous_insert_mode
+                                    except Exception as restore_insert_mode_error:
+                                        self.log_message(
+                                            "Could not restore device_insert_mode on track '{0}': {1}".format(
+                                                track.name, str(restore_insert_mode_error)
+                                            )
+                                        )
+
+                                if previous_selected_track:
+                                    try:
+                                        self._song.view.selected_track = previous_selected_track
+                                    except Exception as restore_track_error:
+                                        self.log_message(
+                                            "Could not restore selected track after browser load: {0}".format(
+                                                str(restore_track_error)
+                                            )
+                                        )
+
+                                response_queue.put({
+                                    "status": "success",
+                                    "result": {
+                                        "loaded": True,
+                                        "item_name": item_name,
+                                        "track_name": track.name,
+                                        "uri": item_uri
+                                    }
+                                })
+                            except Exception as e:
+                                if track_view and hasattr(track_view, 'device_insert_mode') and previous_insert_mode is not None:
+                                    try:
+                                        track_view.device_insert_mode = previous_insert_mode
+                                    except Exception:
+                                        pass
+                                if previous_selected_track:
+                                    try:
+                                        self._song.view.selected_track = previous_selected_track
+                                    except Exception:
+                                        pass
+                                self.log_message("Error in delayed browser load: " + str(e))
+                                self.log_message(traceback.format_exc())
+                                response_queue.put({"status": "error", "message": str(e)})
+
+                        self.schedule_message(1, perform_browser_load)
+                    except Exception as e:
+                        self.log_message("Error preparing browser load: " + str(e))
+                        self.log_message(traceback.format_exc())
+                        response_queue.put({"status": "error", "message": str(e)})
+
+                try:
+                    self.schedule_message(0, prepare_browser_load)
+                except AssertionError:
+                    prepare_browser_load()
+
+                try:
+                    task_response = response_queue.get(timeout=15.0)
+                    if task_response.get("status") == "error":
+                        response["status"] = "error"
+                        response["message"] = task_response.get("message", "Unknown error")
+                    else:
+                        response["result"] = task_response.get("result", {})
+                except queue.Empty:
+                    response["status"] = "error"
+                    response["message"] = "Timeout waiting for browser item load to complete"
             # Commands that modify Live's state should be scheduled on the main thread
             elif command_type in ["create_midi_track", "set_track_name",
                                  "create_clip", "create_audio_clip", "add_notes_to_clip", "set_clip_name",
                                  "set_tempo", "fire_clip", "stop_clip",
-                                 "start_playback", "stop_playback", "load_browser_item",
+                                 "start_playback", "stop_playback",
+                                 "ensure_scene_count",
+                                 "create_return_track", "set_return_track_name",
+                                 "set_track_send_level", "load_return_track_browser_item",
                                  # Arrangement view – must run on the main thread
                                  "switch_to_arrangement_view", "set_current_song_time",
                                  "duplicate_session_clip_to_arrangement"]:
@@ -283,14 +448,28 @@ class AbletonMCP(ControlSurface):
                             result = self._start_playback()
                         elif command_type == "stop_playback":
                             result = self._stop_playback()
+                        elif command_type == "ensure_scene_count":
+                            target_count = params.get("target_count", 8)
+                            result = self._ensure_scene_count(target_count)
+                        elif command_type == "create_return_track":
+                            result = self._create_return_track()
+                        elif command_type == "set_return_track_name":
+                            return_track_index = params.get("return_track_index", 0)
+                            name = params.get("name", "")
+                            result = self._set_return_track_name(return_track_index, name)
+                        elif command_type == "set_track_send_level":
+                            track_index = params.get("track_index", 0)
+                            send_index = params.get("send_index", 0)
+                            level = params.get("level", 0.0)
+                            result = self._set_track_send_level(track_index, send_index, level)
+                        elif command_type == "load_return_track_browser_item":
+                            return_track_index = params.get("return_track_index", 0)
+                            item_uri = params.get("item_uri", "")
+                            result = self._load_return_track_browser_item(return_track_index, item_uri)
                         elif command_type == "load_instrument_or_effect":
                             track_index = params.get("track_index", 0)
                             uri = params.get("uri", "")
                             result = self._load_instrument_or_effect(track_index, uri)
-                        elif command_type == "load_browser_item":
-                            track_index = params.get("track_index", 0)
-                            item_uri = params.get("item_uri", "")
-                            result = self._load_browser_item(track_index, item_uri)
                         # ── Arrangement view commands ──────────────────────────────
                         elif command_type == "switch_to_arrangement_view":
                             result = self._switch_to_arrangement_view()
@@ -369,6 +548,160 @@ class AbletonMCP(ControlSurface):
     
     # Command implementations
     
+    def _device_parameter_command(self, command_type, params):
+        import math
+        def at(items, index):
+            if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(items):
+                raise ValueError("Index out of range")
+            return items[index]
+        track = at(self._song.tracks, params["track_index"])
+        device = at(track.devices, params["device_index"])
+        for step in params.get("chain_path", []):
+            chain = at(device.chains, step[0])
+            device = at(chain.devices, step[1])
+        def describe(p, i):
+            result = {"index": i, "name": p.name, "value": float(p.value),
+                      "min": float(p.min), "max": float(p.max),
+                      "enabled": bool(p.is_enabled), "quantized": bool(p.is_quantized),
+                      "display": str(p)}
+            if p.is_quantized:
+                try:
+                    result["items"] = list(p.value_items)
+                except Exception:
+                    pass
+            return result
+        result = {"track": track.name, "device": device.name}
+        if command_type == "get_device_parameters":
+            if params.get("inspect_capabilities"):
+                result["capabilities"] = {label: [n for n in dir(obj) if not n.startswith("_")] for label,obj in [("track",track),("device",device),("song",self._song),("song_view",self._song.view),("parameter",device.parameters[0])]}
+            result["parameters"] = [describe(p, i) for i, p in enumerate(device.parameters)]
+            return result
+        if params["expected_device"] != device.name:
+            raise ValueError("Device name mismatch")
+        i = params["parameter_index"]
+        p = at(device.parameters, i)
+        if p.name != params["expected_parameter"]:
+            raise ValueError("Parameter name mismatch")
+        value = float(params["value"])
+        if not math.isfinite(value) or not p.min <= value <= p.max or not p.is_enabled:
+            raise ValueError("Invalid or disabled parameter")
+        if p.is_quantized and value != int(value):
+            raise ValueError("Quantized parameter requires integer")
+        result["before"] = describe(p, i)
+        p.value = value
+        result["after"] = describe(p, i)
+        return result
+
+    def _production_command(self, cmd, p):
+        import math
+        song = self._song
+        def at(seq, i):
+            if not isinstance(i, int) or not 0 <= i < len(seq):
+                raise ValueError("Invalid index")
+            return seq[i]
+        if cmd == "get_save_capabilities":
+            return {k: callable(getattr(song, k, None)) for k in ("save", "save_as", "collect_all_and_save")}
+        if cmd == "get_scenes":
+            return [{"index": i, "name": s.name} for i,s in enumerate(song.scenes)]
+        if cmd == "fire_scene":
+            at(song.scenes,p["scene_index"]).fire()
+            return {"fired": p["scene_index"]}
+        def mixer(t):
+            m=t.mixer_device
+            return {"name":t.name,"volume":float(m.volume.value),"volume_display":str(m.volume),"pan":float(m.panning.value),"mute":bool(t.mute) if t != song.master_track else False,"solo":bool(t.solo) if t != song.master_track else False,"peak_left":float(getattr(t,"output_meter_left",0)),"peak_right":float(getattr(t,"output_meter_right",0)),"sends":[float(x.value) for x in m.sends]}
+        if cmd == "get_mixer":
+            return {"tracks":[mixer(t) for t in song.tracks],"returns":[mixer(t) for t in song.return_tracks],"master":mixer(song.master_track)}
+        if cmd == "get_browser_capabilities":
+            import Live
+            app=Live.Application.get_application()
+            return {"browser": [n for n in dir(app.browser) if not n.startswith("_")], "colors": [{"name": str(c.name), "uri": str(c.uri), "members": [n for n in dir(c) if not n.startswith("_")], "items": [str(x.name) for x in c.children]} for c in app.browser.colors]}
+        if cmd == "get_edit_capabilities":
+            clip=next((x.clip for t in song.tracks for x in t.clip_slots if x.has_clip),None)
+            return {"song":{k:hasattr(song,k) for k in ("move_track","move_scene","create_scene","clip_trigger_quantization")},"clip":{k:hasattr(clip,k) for k in ("color","launch_quantization","follow_action_enabled","follow_action_a","follow_action_b","follow_action_time","apply_note_modifications")}}
+        if cmd == "create_scene":
+            song.create_scene(p["index"])
+            return {"created":True}
+        if cmd == "edit_scene":
+            sc=at(song.scenes,p["scene_index"])
+            if sc.name != p["expected_name"]: raise ValueError("Scene mismatch")
+            obj=sc
+            if p["destination_index"] is not None:
+                at(song.scenes,p["destination_index"])
+                if not callable(getattr(song,"move_scene",None)): raise ValueError("Native scene move unavailable")
+                song.move_scene(p["scene_index"],p["destination_index"])
+            if p["name"] is not None: obj.name=p["name"]
+            if p["color"] is not None: obj.color=p["color"]
+            return {"name":obj.name,"color":obj.color}
+        t=at(song.tracks,p["track_index"])
+        if cmd == "edit_track":
+            if t.name != p["expected_name"]: raise ValueError("Track mismatch")
+            if p["destination_index"] is not None:
+                at(song.tracks,p["destination_index"])
+                if not callable(getattr(song,"move_track",None)): raise ValueError("Native track move unavailable")
+                song.move_track(p["track_index"],p["destination_index"])
+            if p["name"] is not None: t.name=p["name"]
+            if p["color"] is not None: t.color=p["color"]
+            return {"name":t.name,"color":t.color}
+        if cmd == "set_mixer":
+            if t.name != p["expected_track"]: raise ValueError("Track mismatch")
+            m=t.mixer_device
+            field=p["field"]; v=p["value"]
+            if field in ("mute","solo"):
+                if v not in (0,1): raise ValueError("Expected 0 or 1")
+                setattr(t,field,bool(v))
+            else:
+                x=m.volume if field=="volume" else m.panning if field=="pan" else at(m.sends,p["send_index"]) if field=="send" else None
+                if x is None or not math.isfinite(v) or not x.min <= v <= x.max: raise ValueError("Invalid mixer value")
+                x.value=v
+            return mixer(t)
+        slot=at(t.clip_slots,p["clip_index"])
+        if not slot.has_clip: raise ValueError("Empty clip")
+        if cmd == "duplicate_clip":
+            dest=at(t.clip_slots,p["destination_index"])
+            if dest.has_clip: raise ValueError("Destination occupied")
+            slot.duplicate_clip_to(dest)
+            return {"duplicated":True}
+        clip=slot.clip
+        if cmd in ("edit_clip","move_clip","delete_clip","edit_notes"):
+            if clip.name != p["expected_name"]: raise ValueError("Clip mismatch")
+        if cmd == "edit_clip":
+            fields=p["fields"]
+            allowed=("name","color","launch_quantization","follow_action_enabled","follow_action_a","follow_action_b","follow_action_time")
+            for k in fields:
+                if k not in allowed or not hasattr(clip,k): raise ValueError("Unsupported clip field: "+k)
+            for k,v in fields.items(): setattr(clip,k,v)
+            return {k:str(getattr(clip,k)) for k in fields}
+        if cmd == "move_clip":
+            dest=at(t.clip_slots,p["destination_index"])
+            if dest.has_clip: raise ValueError("Destination occupied")
+            if clip.is_playing or clip.is_recording: raise ValueError("Stop clip first")
+            slot.duplicate_clip_to(dest)
+            if not dest.has_clip: raise ValueError("Copy not verified; source retained")
+            slot.delete_clip()
+            return {"moved":True}
+        if cmd == "delete_clip":
+            if not p["confirm"] or clip.is_playing or clip.is_recording: raise ValueError("Confirmation and stopped clip required")
+            slot.delete_clip()
+            return {"deleted":True}
+        if not clip.is_midi_clip: raise ValueError("Not MIDI")
+        notes=clip.get_notes_extended(0,128,0.0,max(clip.length,clip.end_marker,clip.loop_end))
+        if cmd == "edit_notes":
+            byid={n.note_id:n for n in notes}
+            for change in p["changes"]:
+                n=byid[change["note_id"]]
+                for k,v in change.items():
+                    if k=="note_id": continue
+                    if k not in ("pitch","start_time","duration","velocity","mute","probability"): raise ValueError("Unsupported note field")
+                    if k=="pitch" and not (isinstance(v,int) and 0<=v<=127): raise ValueError("Pitch range")
+                    if k=="velocity" and not 1<=v<=127: raise ValueError("Velocity range")
+                    if k=="probability" and not 0<=v<=1: raise ValueError("Probability range")
+                    if k=="duration" and v<=0: raise ValueError("Duration range")
+                    if k=="start_time" and v<0: raise ValueError("Time range")
+                    setattr(n,k,v)
+            clip.apply_note_modifications(notes)
+            return {"edited":len(p["changes"])}
+        return {"name":clip.name,"length":clip.length,"loop_start":clip.loop_start,"loop_end":clip.loop_end,"notes":[{"pitch":n.pitch,"start_time":n.start_time,"duration":n.duration,"velocity":n.velocity,"mute":n.mute,"probability":n.probability,"note_id":n.note_id} for n in notes]}
+
     def _safe_song_property(self, attr, cast, default):
         """Read self._song.<attr> with cast, returning default on common failures.
         Catches only narrow exceptions so genuine bugs still surface."""
@@ -385,6 +718,7 @@ class AbletonMCP(ControlSurface):
                 "signature_numerator": self._song.signature_numerator,
                 "signature_denominator": self._song.signature_denominator,
                 "track_count": len(self._song.tracks),
+                "scene_count": len(self._song.scenes),
                 "return_track_count": len(self._song.return_tracks),
                 "master_track": {
                     "name": "Master",
@@ -444,6 +778,14 @@ class AbletonMCP(ControlSurface):
                     "class_name": device.class_name,
                     "type": self._get_device_type(device)
                 })
+
+            sends = []
+            for send_index, send in enumerate(track.mixer_device.sends):
+                sends.append({
+                    "index": send_index,
+                    "name": getattr(send, "name", chr(ord('A') + send_index)),
+                    "value": send.value
+                })
             
             result = {
                 "index": track_index,
@@ -455,12 +797,44 @@ class AbletonMCP(ControlSurface):
                 "arm": track.arm,
                 "volume": track.mixer_device.volume.value,
                 "panning": track.mixer_device.panning.value,
+                "sends": sends,
                 "clip_slots": clip_slots,
                 "devices": devices
             }
             return result
         except Exception as e:
             self.log_message("Error getting track info: " + str(e))
+            raise
+
+    def _serialize_return_track_info(self, track, return_track_index):
+        devices = []
+        for device_index, device in enumerate(track.devices):
+            devices.append({
+                "index": device_index,
+                "name": device.name,
+                "class_name": device.class_name,
+                "type": self._get_device_type(device)
+            })
+
+        return {
+            "index": return_track_index,
+            "name": track.name,
+            "mute": track.mute,
+            "solo": track.solo,
+            "volume": track.mixer_device.volume.value,
+            "panning": track.mixer_device.panning.value,
+            "devices": devices
+        }
+
+    def _get_return_track_info(self, return_track_index):
+        try:
+            if return_track_index < 0 or return_track_index >= len(self._song.return_tracks):
+                raise IndexError("Return track index out of range")
+
+            track = self._song.return_tracks[return_track_index]
+            return self._serialize_return_track_info(track, return_track_index)
+        except Exception as e:
+            self.log_message("Error getting return track info: " + str(e))
             raise
     
     def _create_midi_track(self, index):
@@ -481,6 +855,34 @@ class AbletonMCP(ControlSurface):
         except Exception as e:
             self.log_message("Error creating MIDI track: " + str(e))
             raise
+
+    def _create_return_track(self):
+        """Create a new return track"""
+        try:
+            self._song.create_return_track()
+            new_index = len(self._song.return_tracks) - 1
+            new_track = self._song.return_tracks[new_index]
+            return self._serialize_return_track_info(new_track, new_index)
+        except Exception as e:
+            self.log_message("Error creating return track: " + str(e))
+            raise
+
+    def _ensure_scene_count(self, target_count):
+        """Ensure the session contains at least target_count scenes."""
+        try:
+            target = int(target_count)
+            if target < 1:
+                raise ValueError("target_count must be at least 1")
+
+            while len(self._song.scenes) < target:
+                self._song.create_scene(len(self._song.scenes))
+
+            return {
+                "scene_count": len(self._song.scenes)
+            }
+        except Exception as e:
+            self.log_message("Error ensuring scene count: " + str(e))
+            raise
     
     
     def _set_track_name(self, track_index, name):
@@ -499,6 +901,45 @@ class AbletonMCP(ControlSurface):
             return result
         except Exception as e:
             self.log_message("Error setting track name: " + str(e))
+            raise
+
+    def _set_return_track_name(self, return_track_index, name):
+        """Set the name of a return track"""
+        try:
+            if return_track_index < 0 or return_track_index >= len(self._song.return_tracks):
+                raise IndexError("Return track index out of range")
+
+            track = self._song.return_tracks[return_track_index]
+            track.name = name
+            return {"name": track.name}
+        except Exception as e:
+            self.log_message("Error setting return track name: " + str(e))
+            raise
+
+    def _set_track_send_level(self, track_index, send_index, level):
+        """Set one send level on a normal track"""
+        try:
+            if track_index < 0 or track_index >= len(self._song.tracks):
+                raise IndexError("Track index out of range")
+
+            track = self._song.tracks[track_index]
+            sends = track.mixer_device.sends
+
+            if send_index < 0 or send_index >= len(sends):
+                raise IndexError("Send index out of range")
+
+            clamped = max(0.0, min(1.0, float(level)))
+            sends[send_index].value = clamped
+
+            return {
+                "track_index": track_index,
+                "track_name": track.name,
+                "send_index": send_index,
+                "send_name": getattr(sends[send_index], "name", chr(ord('A') + send_index)),
+                "level": sends[send_index].value
+            }
+        except Exception as e:
+            self.log_message("Error setting track send level: " + str(e))
             raise
     
     def _create_clip(self, track_index, clip_index, length):
@@ -598,23 +1039,55 @@ class AbletonMCP(ControlSurface):
                 raise Exception("No clip in slot")
             
             clip = clip_slot.clip
+            if not getattr(clip, "is_midi_clip", False):
+                raise ValueError("Target clip is not a MIDI clip")
+
+            clip_length = max(float(getattr(clip, "length", 0.0)), 0.0)
             
-            # Convert note data to Live's format
             live_notes = []
             for note in notes:
-                pitch = note.get("pitch", 60)
-                start_time = note.get("start_time", 0.0)
-                duration = note.get("duration", 0.25)
-                velocity = note.get("velocity", 100)
-                mute = note.get("mute", False)
+                pitch = int(note.get("pitch", 60))
+                start_time = float(note.get("start_time", 0.0))
+                duration = float(note.get("duration", 0.25))
+                velocity = int(note.get("velocity", 100))
+                mute = bool(note.get("mute", False))
+
+                if pitch < 0 or pitch > 127:
+                    raise ValueError("Invalid MIDI pitch: %s" % pitch)
+                if velocity < 1 or velocity > 127:
+                    raise ValueError("Invalid MIDI velocity: %s" % velocity)
+                if duration <= 0.0:
+                    raise ValueError("Note duration must be positive")
+                if start_time < 0.0:
+                    raise ValueError("Note start_time must be non-negative")
+                if clip_length > 0.0 and start_time >= clip_length:
+                    continue
+                if clip_length > 0.0 and start_time + duration > clip_length:
+                    duration = max(0.03125, clip_length - start_time)
                 
                 live_notes.append((pitch, start_time, duration, velocity, mute))
-            
-            # Add the notes
-            clip.set_notes(tuple(live_notes))
+
+            live_notes.sort(key=lambda item: (item[1], item[0]))
+
+            if hasattr(clip, "deselect_all_notes"):
+                clip.deselect_all_notes()
+
+            if hasattr(clip, "remove_notes"):
+                clip.remove_notes(0.0, 0, clip_length if clip_length > 0.0 else 9999.0, 128)
+
+            if live_notes:
+                if hasattr(clip, "replace_selected_notes"):
+                    if hasattr(clip, "select_all_notes"):
+                        clip.select_all_notes()
+                    clip.replace_selected_notes(tuple(live_notes))
+                else:
+                    clip.set_notes(tuple(live_notes))
+
+            if hasattr(clip, "deselect_all_notes"):
+                clip.deselect_all_notes()
             
             result = {
-                "note_count": len(notes)
+                "note_count": len(live_notes)
             }
             return result
         except Exception as e:
@@ -852,69 +1325,13 @@ class AbletonMCP(ControlSurface):
                 "found": False
             }
             
-            # Try to find by URI first if provided
-            if uri:
-                item = self._find_browser_item_by_uri(app.browser, uri)
-                if item:
-                    result["found"] = True
-                    result["item"] = {
-                        "name": item.name,
-                        "is_folder": item.is_folder,
-                        "is_device": item.is_device,
-                        "is_loadable": item.is_loadable,
-                        "uri": item.uri
-                    }
-                    return result
-            
-            # If URI not provided or not found, try by path
-            if path:
-                # Parse the path and navigate to the specified item
-                path_parts = path.split("/")
-                
-                # Determine the root based on the first part
-                current_item = None
-                if path_parts[0].lower() == "instruments":
-                    current_item = app.browser.instruments
-                elif path_parts[0].lower() == "sounds":
-                    current_item = app.browser.sounds
-                elif path_parts[0].lower() == "drums":
-                    current_item = app.browser.drums
-                elif path_parts[0].lower() == "audio_effects":
-                    current_item = app.browser.audio_effects
-                elif path_parts[0].lower() == "midi_effects":
-                    current_item = app.browser.midi_effects
-                else:
-                    # Default to instruments if not specified
-                    current_item = app.browser.instruments
-                    # Don't skip the first part in this case
-                    path_parts = ["instruments"] + path_parts
-                
-                # Navigate through the path
-                for i in range(1, len(path_parts)):
-                    part = path_parts[i]
-                    if not part:  # Skip empty parts
-                        continue
-                    
-                    found = False
-                    for child in current_item.children:
-                        if child.name.lower() == part.lower():
-                            current_item = child
-                            found = True
-                            break
-                    
-                    if not found:
-                        result["error"] = "Path part '{0}' not found".format(part)
-                        return result
-                
-                # Found the item
+            item = None
+            if uri or path:
+                item = self._resolve_browser_item(app.browser, identifier=uri, path=path)
+
+            if item:
                 result["found"] = True
-                result["item"] = {
-                    "name": current_item.name,
-                    "is_folder": current_item.is_folder,
-                    "is_device": current_item.is_device,
-                    "is_loadable": current_item.is_loadable,
-                    "uri": current_item.uri
-                }
+                result["item"] = self._serialize_browser_item(item)
             
             return result
         except Exception as e:
@@ -935,11 +1352,20 @@ class AbletonMCP(ControlSurface):
             # Access the application's browser instance instead of creating a new one
             app = self.application()
             
-            # Find the browser item by URI
-            item = self._find_browser_item_by_uri(app.browser, item_uri)
+            # Resolve the browser item conservatively. Passing a folder/root/non-loadable
+            # browser item to Live's native load_item() can hard-assert and crash Live.
+            item = self._resolve_browser_item(app.browser, identifier=item_uri)
             
             if not item:
                 raise ValueError("Browser item with URI '{0}' not found".format(item_uri))
+
+            if getattr(item, 'is_folder', False):
+                raise ValueError("Browser item '{0}' is a folder and cannot be loaded".format(
+                    getattr(item, 'name', item_uri)))
+
+            if hasattr(item, 'is_loadable') and not item.is_loadable:
+                raise ValueError("Browser item '{0}' is not loadable".format(
+                    getattr(item, 'name', item_uri)))
             
             # Select the track
             self._song.view.selected_track = track
@@ -958,6 +1384,317 @@ class AbletonMCP(ControlSurface):
             self.log_message("Error loading browser item: {0}".format(str(e)))
             self.log_message(traceback.format_exc())
             raise
+
+    def _load_return_track_browser_item(self, return_track_index, item_uri):
+        """Load a browser item onto a return track by its URI"""
+        try:
+            if return_track_index < 0 or return_track_index >= len(self._song.return_tracks):
+                raise IndexError("Return track index out of range")
+
+            track = self._song.return_tracks[return_track_index]
+            app = self.application()
+            item = self._resolve_browser_item(app.browser, identifier=item_uri)
+
+            if not item:
+                raise ValueError("Browser item with URI '{0}' not found".format(item_uri))
+
+            if getattr(item, 'is_folder', False):
+                raise ValueError("Browser item '{0}' is a folder and cannot be loaded".format(
+                    getattr(item, 'name', item_uri)))
+
+            if hasattr(item, 'is_loadable') and not item.is_loadable:
+                raise ValueError("Browser item '{0}' is not loadable".format(
+                    getattr(item, 'name', item_uri)))
+
+            if hasattr(app.view, 'show_view'):
+                try:
+                    app.view.show_view('Detail/DeviceChain')
+                except Exception:
+                    pass
+
+            previous_selected_track = self._song.view.selected_track
+            self._song.view.selected_track = track
+
+            app.browser.load_item(item)
+
+            if previous_selected_track:
+                try:
+                    self._song.view.selected_track = previous_selected_track
+                except Exception:
+                    pass
+
+            return {
+                "loaded": True,
+                "item_name": getattr(item, 'name', item_uri),
+                "return_track_name": track.name,
+                "devices": [device.name for device in track.devices]
+            }
+        except Exception as e:
+            self.log_message("Error loading browser item on return track: {0}".format(str(e)))
+            self.log_message(traceback.format_exc())
+            raise
+
+    def _normalize_browser_category_name(self, name):
+        """Map user/query/browser labels to the browser root attribute names."""
+        if not isinstance(name, (bytes, str)):
+            return ""
+
+        normalized = name.strip().lower().replace("\\", "/")
+        normalized = normalized.replace("-", " ").replace("_", " ")
+        normalized = " ".join(normalized.split())
+
+        aliases = {
+            "instrument": "instruments",
+            "instruments": "instruments",
+            "sound": "sounds",
+            "sounds": "sounds",
+            "drum": "drums",
+            "drums": "drums",
+            "audio effect": "audio_effects",
+            "audio effects": "audio_effects",
+            "midi effect": "midi_effects",
+            "midi effects": "midi_effects",
+            "plugin": "plugins",
+            "plugins": "plugins",
+            "max for live": "max_for_live",
+            "maxforlive": "max_for_live",
+            "m4l": "max_for_live",
+            "user library": "user_library",
+            "packs": "packs",
+            "pack": "packs",
+            "sample": "samples",
+            "samples": "samples",
+        }
+        return aliases.get(normalized, normalized.replace(" ", "_"))
+
+    def _get_browser_roots(self, browser):
+        roots = []
+        for attr in (
+            'instruments', 'sounds', 'drums', 'audio_effects', 'midi_effects',
+            'plugins', 'max_for_live', 'user_library', 'packs', 'samples'
+        ):
+            if hasattr(browser, attr):
+                try:
+                    roots.append((attr, getattr(browser, attr)))
+                except (AttributeError, RuntimeError) as e:
+                    self.log_message("Could not access browser.{0}: {1}".format(attr, str(e)))
+        return roots
+
+    def _iter_browser_children(self, item):
+        try:
+            children = getattr(item, 'children', None)
+            if children:
+                return list(children)
+        except Exception as e:
+            self.log_message("Error reading browser children: {0}".format(str(e)))
+        return []
+
+    def _serialize_browser_item(self, item, depth=0, max_depth=0):
+        if not item:
+            return None
+
+        result = {
+            "name": item.name if hasattr(item, 'name') else "Unknown",
+            "is_folder": bool(self._iter_browser_children(item)),
+            "is_device": hasattr(item, 'is_device') and item.is_device,
+            "is_loadable": hasattr(item, 'is_loadable') and item.is_loadable,
+            "uri": item.uri if hasattr(item, 'uri') else None,
+            "children": []
+        }
+
+        if depth < max_depth:
+            for child in self._iter_browser_children(item):
+                child_info = self._serialize_browser_item(child, depth + 1, max_depth)
+                if child_info:
+                    result["children"].append(child_info)
+
+        return result
+
+    def _find_child_by_name(self, item, name):
+        lowered = name.lower()
+        for child in self._iter_browser_children(item):
+            child_name = getattr(child, 'name', None)
+            if child_name and child_name.lower() == lowered:
+                return child
+        return None
+
+    def _find_descendant_by_name(self, item, name, max_depth=10, current_depth=0):
+        if current_depth >= max_depth:
+            return None
+
+        lowered = name.lower()
+        for child in self._iter_browser_children(item):
+            child_name = getattr(child, 'name', None)
+            if child_name and child_name.lower() == lowered:
+                return child
+
+        for child in self._iter_browser_children(item):
+            found = self._find_descendant_by_name(child, name, max_depth, current_depth + 1)
+            if found:
+                return found
+
+        return None
+
+    def _resolve_browser_path(self, browser, path):
+        path_parts = [part.strip() for part in path.split("/") if part.strip()]
+        if not path_parts:
+            raise ValueError("Invalid browser path")
+
+        root_name = self._normalize_browser_category_name(path_parts[0])
+        root_map = dict(self._get_browser_roots(browser))
+        current_item = root_map.get(root_name)
+        if current_item is None:
+            raise ValueError("Unknown browser category '{0}'".format(path_parts[0]))
+
+        for part in path_parts[1:]:
+            current_item = self._find_child_by_name(current_item, part)
+            if current_item is None:
+                raise ValueError("Browser path '{0}' not found".format(path))
+
+        return current_item
+
+    def _resolve_query_browser_item(self, browser, identifier):
+        if not isinstance(identifier, (bytes, str)) or not identifier.startswith("query:"):
+            return None
+
+        query = identifier[len("query:"):]
+        category_hint = None
+        search_terms = []
+
+        if "#" in query:
+            category_hint, query = query.split("#", 1)
+
+        for separator in (":", "/"):
+            if separator in query:
+                search_terms = [part.strip() for part in query.split(separator) if part.strip()]
+                break
+        if not search_terms:
+            search_terms = [query.strip()] if query.strip() else []
+
+        if not search_terms:
+            return None
+
+        target_root = self._normalize_browser_category_name(category_hint) if category_hint else None
+        roots = self._get_browser_roots(browser)
+
+        if target_root:
+            preferred = [(attr, item) for (attr, item) in roots if attr == target_root]
+            fallback = [(attr, item) for (attr, item) in roots if attr != target_root]
+            roots = preferred + fallback
+
+        for attr, root in roots:
+            if target_root and attr != target_root:
+                continue
+
+            current_item = root
+            matched_chain = True
+            for part in search_terms:
+                next_item = self._find_child_by_name(current_item, part)
+                if next_item is None:
+                    matched_chain = False
+                    break
+                current_item = next_item
+
+            if matched_chain and hasattr(current_item, 'is_loadable') and current_item.is_loadable:
+                return current_item
+
+            fallback_item = self._find_descendant_by_name(root, search_terms[-1])
+            if fallback_item and hasattr(fallback_item, 'is_loadable') and fallback_item.is_loadable:
+                return fallback_item
+
+        return None
+
+    def _find_browser_item_by_name(self, browser, name):
+        stripped = name.strip()
+        if not stripped:
+            return None
+
+        root_map = dict(self._get_browser_roots(browser))
+        preferred_roots = self._get_preferred_roots_for_name(stripped, root_map)
+
+        for attr in preferred_roots:
+            root = root_map.get(attr)
+            if not root:
+                continue
+
+            item = self._find_child_by_name(root, stripped)
+            if item and hasattr(item, 'is_loadable') and item.is_loadable:
+                return item
+
+        # Fall back to a shallow recursive walk in the most relevant roots
+        # only. Full browser walks have proven unstable on some Live 12.1.1
+        # Windows setups.
+        for attr in preferred_roots:
+            root = root_map.get(attr)
+            if not root:
+                continue
+
+            item = self._find_descendant_by_name(root, stripped, max_depth=3)
+            if item and hasattr(item, 'is_loadable') and item.is_loadable:
+                return item
+
+        return None
+
+    def _looks_like_browser_uri(self, identifier):
+        if not isinstance(identifier, (bytes, str)):
+            return False
+
+        lowered = identifier.strip().lower()
+        if not lowered:
+            return False
+
+        return (
+            lowered.startswith("query:") or
+            lowered.startswith("file:") or
+            lowered.startswith("ableton.") or
+            "fileid_" in lowered or
+            ("%20" in lowered) or
+            ("#" in lowered)
+        )
+
+    def _get_preferred_roots_for_name(self, name, root_map):
+        lowered = name.lower()
+
+        if lowered.endswith(".adg"):
+            preferred = ["drums", "sounds", "instruments", "user_library", "packs"]
+        elif lowered.endswith(".adv"):
+            preferred = ["audio_effects", "midi_effects", "instruments", "sounds", "user_library", "packs"]
+        elif lowered.endswith(".amxd"):
+            preferred = ["max_for_live", "user_library", "packs"]
+        elif "drum rack" in lowered or "kit" in lowered:
+            preferred = ["drums", "sounds", "instruments", "user_library", "packs"]
+        else:
+            preferred = list(root_map.keys())
+
+        remainder = [attr for attr in root_map.keys() if attr not in preferred]
+        return [attr for attr in preferred if attr in root_map] + remainder
+
+    def _resolve_browser_item(self, browser, identifier=None, path=None):
+        if identifier:
+            if identifier.startswith("query:"):
+                item = self._resolve_query_browser_item(browser, identifier)
+                if item:
+                    return item
+
+            if "/" in identifier and not identifier.startswith("query:"):
+                try:
+                    return self._resolve_browser_path(browser, identifier)
+                except Exception:
+                    pass
+
+            if self._looks_like_browser_uri(identifier):
+                item = self._find_browser_item_by_uri(browser, identifier)
+                if item:
+                    return item
+
+            item = self._find_browser_item_by_name(browser, identifier)
+            if item:
+                return item
+
+        if path:
+            return self._resolve_browser_path(browser, path)
+
+        raise ValueError("Browser item '{0}' not found".format(identifier or path or ""))
     
     # Substring markers that point a URI at a likely root. If no marker
     # matches we fall back to the default order, so this is purely an
@@ -1093,7 +1830,7 @@ class AbletonMCP(ControlSurface):
                 raise RuntimeError("Browser is not available in the Live application")
             
             # Log available browser attributes to help diagnose issues
-            browser_attrs = [attr for attr in dir(app.browser) if not attr.startswith('_')]
+            browser_attrs = [attr for attr, _item in self._get_browser_roots(app.browser)]
             self.log_message("Available browser attributes: {0}".format(browser_attrs))
             
             result = {
@@ -1104,20 +1841,8 @@ class AbletonMCP(ControlSurface):
             
             # Helper function to process a browser item and its children
             def process_item(item, depth=0):
-                if not item:
-                    return None
-                
-                result = {
-                    "name": item.name if hasattr(item, 'name') else "Unknown",
-                    "is_folder": hasattr(item, 'children') and bool(item.children),
-                    "is_device": hasattr(item, 'is_device') and item.is_device,
-                    "is_loadable": hasattr(item, 'is_loadable') and item.is_loadable,
-                    "uri": item.uri if hasattr(item, 'uri') else None,
-                    "children": []
-                }
-                
-                
-                return result
+                max_depth = 2
+                return self._serialize_browser_item(item, depth, max_depth)
             
             # Process based on category type and available attributes
             if (category_type == "all" or category_type == "instruments") and hasattr(app.browser, 'instruments'):
@@ -1211,95 +1936,36 @@ class AbletonMCP(ControlSurface):
                 raise RuntimeError("Browser is not available in the Live application")
             
             # Log available browser attributes to help diagnose issues
-            browser_attrs = [attr for attr in dir(app.browser) if not attr.startswith('_')]
+            browser_attrs = [attr for attr, _item in self._get_browser_roots(app.browser)]
             self.log_message("Available browser attributes: {0}".format(browser_attrs))
                 
-            # Parse the path
-            path_parts = path.split("/")
-            if not path_parts:
-                raise ValueError("Invalid path")
-            
-            # Determine the root category
-            root_category = path_parts[0].lower()
-            current_item = None
-            
-            # Check standard categories first
-            if root_category == "instruments" and hasattr(app.browser, 'instruments'):
-                current_item = app.browser.instruments
-            elif root_category == "sounds" and hasattr(app.browser, 'sounds'):
-                current_item = app.browser.sounds
-            elif root_category == "drums" and hasattr(app.browser, 'drums'):
-                current_item = app.browser.drums
-            elif root_category == "audio_effects" and hasattr(app.browser, 'audio_effects'):
-                current_item = app.browser.audio_effects
-            elif root_category == "midi_effects" and hasattr(app.browser, 'midi_effects'):
-                current_item = app.browser.midi_effects
-            else:
-                # Try to find the category in other browser attributes
-                found = False
-                for attr in browser_attrs:
-                    if attr.lower() == root_category:
-                        try:
-                            current_item = getattr(app.browser, attr)
-                            found = True
-                            break
-                        except Exception as e:
-                            self.log_message("Error accessing browser attribute {0}: {1}".format(attr, str(e)))
-                
-                if not found:
-                    # If we still haven't found the category, return available categories
-                    return {
-                        "path": path,
-                        "error": "Unknown or unavailable category: {0}".format(root_category),
-                        "available_categories": browser_attrs,
-                        "items": []
-                    }
-            
-            # Navigate through the path
-            for i in range(1, len(path_parts)):
-                part = path_parts[i]
-                if not part:  # Skip empty parts
-                    continue
-                
-                if not hasattr(current_item, 'children'):
-                    return {
-                        "path": path,
-                        "error": "Item at '{0}' has no children".format('/'.join(path_parts[:i])),
-                        "items": []
-                    }
-                
-                found = False
-                for child in current_item.children:
-                    if hasattr(child, 'name') and child.name.lower() == part.lower():
-                        current_item = child
-                        found = True
-                        break
-                
-                if not found:
-                    return {
-                        "path": path,
-                        "error": "Path part '{0}' not found".format(part),
-                        "items": []
-                    }
+            try:
+                current_item = self._resolve_browser_path(app.browser, path)
+            except Exception as e:
+                return {
+                    "path": path,
+                    "error": str(e),
+                    "available_categories": browser_attrs,
+                    "items": []
+                }
             
             # Get items at the current path
             items = []
-            if hasattr(current_item, 'children'):
-                for child in current_item.children:
-                    item_info = {
-                        "name": child.name if hasattr(child, 'name') else "Unknown",
-                        "is_folder": hasattr(child, 'children') and bool(child.children),
-                        "is_device": hasattr(child, 'is_device') and child.is_device,
-                        "is_loadable": hasattr(child, 'is_loadable') and child.is_loadable,
-                        "uri": child.uri if hasattr(child, 'uri') else None
-                    }
-                    items.append(item_info)
+            for child in self._iter_browser_children(current_item):
+                item_info = {
+                    "name": child.name if hasattr(child, 'name') else "Unknown",
+                    "is_folder": bool(self._iter_browser_children(child)),
+                    "is_device": hasattr(child, 'is_device') and child.is_device,
+                    "is_loadable": hasattr(child, 'is_loadable') and child.is_loadable,
+                    "uri": child.uri if hasattr(child, 'uri') else None
+                }
+                items.append(item_info)
             
             result = {
                 "path": path,
                 "name": current_item.name if hasattr(current_item, 'name') else "Unknown",
                 "uri": current_item.uri if hasattr(current_item, 'uri') else None,
-                "is_folder": hasattr(current_item, 'children') and bool(current_item.children),
+                "is_folder": bool(self._iter_browser_children(current_item)),
                 "is_device": hasattr(current_item, 'is_device') and current_item.is_device,
                 "is_loadable": hasattr(current_item, 'is_loadable') and current_item.is_loadable,
                 "items": items

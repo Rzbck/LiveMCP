@@ -1,11 +1,18 @@
-# AbletonMCP - Ableton Live Model Context Protocol Integration
-[![smithery badge](https://smithery.ai/badge/@ahujasid/ableton-mcp)](https://smithery.ai/server/@ahujasid/ableton-mcp)
+# LiveMCP - Ableton Live MCP Server
 
-AbletonMCP connects Ableton Live to Claude AI through the Model Context Protocol (MCP), allowing Claude to directly interact with and control Ableton Live. This integration enables prompt-assisted music production, end-to-end track creation, and Live session and arrangement manipulation.
+Community fork of [AbletonMCP](https://github.com/ahujasid/ableton-mcp), MIT licensed. Advanced local AI control of Ableton Live: MIDI notes, clips, scenes, nested device parameters, mixer, collections and experimental rack generation.
 
-### Join the Community
+## Install
 
-Give feedback, get inspired, and build on top of the MCP: [Discord](https://discord.gg/3ZrMyGKnaU). Made by [Siddharth](https://x.com/sidahuj)
+Clone this repository, install with `pip install -e .`, and copy `AbletonMCP_Remote_Script` into your Live MIDI Remote Scripts directory as `AbletonMCP`. Select it as a control surface. Configure your MCP client to run `ableton-mcp` from the installed environment. The socket listens on localhost only. No APC hardware required. MCP server telemetry is disabled.
+
+Copy `presets/Device Control.adg` to your User Library if desired. It is an empty instrument rack template; mappings must be created for each instrument. Automatic rack generation is experimental and requires an explicit compatible template ADG and source device index.
+
+## Compatibility and safety
+
+Development tested on Windows with Live 12.1.1. macOS and other Live versions are not yet validated. Save automation is Windows-only. Collection metadata changes require Live closed, an existing XMP folder metadata file, and backups are made. Set `LIVEMCP_LIBRARY_CFG` to the exact active Library.cfg if multiple Live versions are installed; `LIVEMCP_USER_LIBRARY` overrides library discovery. Collection changes may require indexing time. APC MIDI Pulse is not included in this release.
+
+## Upstream documentation
 
 ## Features
 
