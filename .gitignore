@@ -55,11 +55,17 @@ logs/
 .env.local
 .env.*.local
 
-# Telemetry config (contains Supabase credentials)
+# Local configuration
 MCP_Server/config.py
 
 # Lock files (optional - uncomment if you don't want to track)
 # uv.lock
 
 *.bak*
-APC40Pulse/
+/local-extensions/
+/APC40Pulse/
+
+*.als
+*.asd
+*.pem
+*.key

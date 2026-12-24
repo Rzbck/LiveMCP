@@ -1,6 +1,6 @@
 # MCP tool reference
 
-43 registered tools, generated from the current server source. `ctx` is injected by MCP and omitted below. `user_prompt` is a legacy optional field; leave it empty. Consult the runtime schema for nested dictionaries.
+43 registered tools, generated from the current server source. `ctx` is injected by MCP and omitted below. `user_prompt` is a optional compatibility field; leave it empty. Consult the runtime schema for nested dictionaries.
 
 ## `get_session_info`
 

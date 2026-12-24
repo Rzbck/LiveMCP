@@ -2,7 +2,7 @@
 
 `presets/Device Control.adg` is an empty eight-macro Instrument Rack template. Copy it to your User Library and load it on a MIDI track. Add an instrument inside the rack, enter Live's Macro Map mode, map parameters and rename the macros to match your performance needs. This is not a universal audio-effect rack and does not automatically map arbitrary instruments.
 
-Suggested organization: create a collection named LIVE TOOLS and assign Device Control to it using Live's browser. The core server does not require this collection. APC MIDI Pulse is not distributed with this release.
+Optionally assign the preset to a collection in Live's browser.
 
 ## Experimental generator
 

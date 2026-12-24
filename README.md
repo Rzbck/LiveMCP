@@ -37,7 +37,6 @@ Install the included Remote Script, select it in Live, and configure your MCP cl
 | Windows 11 / Live 12.1.1 Suite | Development-tested; full regression suite pending |
 | Other Windows versions and Live 12 editions | Not yet validated |
 | Live 11 / macOS | Not supported as a tested target |
-| APC40 or other MIDI controller | Not required |
 | Max for Live | Not required by the core server |
 
 ## Safety and privacy
@@ -46,7 +45,7 @@ The included Remote Script binds to localhost. The MCP server does not transmit 
 
 ## Project status
 
-Early development release (0.1.0). APC MIDI Pulse is a separate, unpublished hardware extension. No PyPI release or automatic installer is provided yet.
+Early development release (0.1.0). No PyPI release or automatic installer is provided yet.
 
 ## Credits and license
 
